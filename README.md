@@ -26,7 +26,7 @@ Advanced toolkit for [SteamGifts](https://www.steamgifts.com/) — filters, inli
 
 ### YummyAnime Grid View
 
-Replaces the default anime list on the [YummyAnime](https://yummyanime.com/) profile page with a responsive grid layout featuring large posters.
+Replaces the default anime list on the [YummyAnime](https://ru.yummy-ani.me/) profile page with a responsive grid layout featuring large posters.
 
 **[Install](https://raw.githubusercontent.com/128team/tm_scripts/main/yummy-grid/yummy-grid.user.js)**
 
