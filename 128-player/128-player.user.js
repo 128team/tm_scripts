@@ -1,7 +1,7 @@
   // ==UserScript==
   // @name         128 Player
   // @namespace    https://github.com/128team/tm_scripts
-  // @version      0.3.1
+  // @version      0.4.0
   // @description  Кастомный видеоплеер — замена стандартных плееров на аниме-сайтах
   // @author       d08
   // @supportURL   https://github.com/128team/tm_scripts/issues
@@ -25,15 +25,76 @@
       var managed = false;
       var isInIframe = window !== window.top;
 
+      // плеер живет и внутри чужого приложения. оно оставляет записку в window.__player128 еще до
+      // нашего запуска: library значит «сам никуда не лезь, дай только mount», adblock "host"
+      // значит, что рекламу режет само приложение и второй фильтр внутри нахер не нужен
+      var HOST = window.__player128 || {};
+      var LIBRARY = HOST.library === true;
+
+      // откуда плееры начинают искать ролик: хост со всеми поддоменами, после косой черты начало
+      // пути. пиксели и счетчики тянутся уже из ролика, без него их просто нет. список запретов,
+      // а не разрешений: устареет, и вернется реклама, а от устаревшего списка разрешений
+      // перестало бы играть само видео. снято с kodik, cvh и alloha 29.12.2026
+      // между метками лежит чистый json: отсюда же правила для браузера берет сборщик расширения,
+      // а приложение берет свой список для окна. второго списка нигде нет, не заводи
+      // ==AdHosts==
+      var AD_HOSTS = [
+        "a.mts.ru",
+        "ad.mail.ru",
+        "adriver.ru",
+        "adseedtech.com",
+        "adstag0102.xyz",
+        "adx.com.ru",
+        "aidata.io",
+        "an.yandex.ru",
+        "betweendigital.com",
+        "bidster.net",
+        "bracdn.online",
+        "buzzoola.com",
+        "doubleclick.net",
+        "franecki.net",
+        "googlesyndication.com",
+        "imasdk.googleapis.com",
+        "ipvertnet.com",
+        "kost.tv",
+        "mbt-8.com",
+        "moe.video",
+        "moviead55.ru",
+        "oritooep.win",
+        "otm-r.com",
+        "rtb.mts.ru",
+        "snsv.ru",
+        "strm.yandex.ru",
+        "suprion.ru",
+        "surfy.space",
+        "timing-js-menu.xyz",
+        "traffer.net",
+        "traffmovie.com",
+        "ufouxbwn.com",
+        "weborama-tech.ru",
+        "xcec.ru",
+        "ya.ru/ads/",
+        "yandex.ru/ads/"
+      ];
+      // ==/AdHosts==
+
       // css плеера. !important-ад, потому что хост-плееры тоже любят !important
-      var s = document.createElement("style");
-      s.textContent = [
+      var CSS = [
         '#ym-p-fab{position:fixed;bottom:10px;right:10px;z-index:2147483647;display:none;align-items:center;gap:6px;padding:7px 14px;background:rgba(15,15,25,.92);backdrop-filter:blur(8px);border:1px solid rgba(100,160,255,.3);border-radius:10px;color:#e0e0e0;font:600 12px/1 "Segoe UI",Arial,sans-serif;cursor:pointer;user-select:none;box-shadow:0 4px 20px rgba(0,0,0,.5);transition:all .25s;}',
         "#ym-p-fab:hover{background:rgba(30,80,190,.92);border-color:rgba(100,160,255,.6);color:#fff;transform:translateY(-2px);}",
         "#ym-p-fab svg{width:14px;height:14px;fill:#7ab8ff;}",
         "#ym-p-fab:hover svg{fill:#fff;}",
         '#ym-player{position:fixed!important;inset:0!important;z-index:2147483647!important;background:#000!important;display:flex!important;flex-direction:column!important;pointer-events:auto!important;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif!important;}',
         "#ym-player *{pointer-events:auto!important;}",
+        // а эти висят поверх видео только для красоты. правило выше давало им клики, и нажатие
+        // ровно в центр видео проваливалось в невидимый кружок: пауза не срабатывала, хоть убейся
+        "#ym-player .ym-p-center-ico,#ym-player .ym-p-center-ico *,#ym-player .ym-p-buffering,#ym-player .ym-p-buffering *,#ym-player .ym-p-bubble,#ym-player .ym-p-controls.hidden,#ym-player .ym-p-controls.hidden *{pointer-events:none!important;}",
+        // поверх чужой рамки (mount): картинка остается под нами, поэтому фон прозрачный
+        "#ym-player.ym-p-stage{position:absolute!important;background:none!important;outline:none;}",
+        // полоса прокрутки страницы торчала сбоку от видео
+        "html.ym-p-lock{overflow:hidden!important;}",
+        // под нами крутится реклама или чужие кнопки, убираемся с дороги
+        "#ym-player.ym-p-away{display:none!important;}",
         "#ym-player video{flex:1;width:100%;min-height:0;object-fit:contain;background:#000;outline:none;}",
         ".ym-p-controls{display:flex;align-items:center;gap:10px;padding:12px 16px 14px;background:linear-gradient(transparent,rgba(0,0,0,.4) 30%,rgba(0,0,0,.85));color:#ddd;font-size:13px;position:absolute;bottom:0;left:0;right:0;transition:opacity .3s;z-index:10!important;}",
         ".ym-p-controls.hidden{opacity:0;pointer-events:none!important;}",
@@ -136,8 +197,100 @@
         ".ym-p-center-ico{width:76px;height:76px;}",
         ".ym-p-center-ico svg{width:38px;height:38px;}",
         "}",
+        // телефон стоймя: кнопки съедали всю строку, и полоске перемотки доставался ноль пикселей.
+        // даем ей свою строку над кнопками
+        "@media(max-width:560px){",
+        ".ym-p-controls{flex-wrap:wrap;row-gap:2px;padding:8px 8px 6px;}",
+        ".ym-p-prog{order:-1;flex:1 0 calc(100% - 12px);margin:0 6px 4px;width:auto;}",
+        ".ym-p-time{margin-right:auto;text-align:left;}",
+        ".ym-p-btn{padding:9px;}",
+        ".ym-p-skip{bottom:84px;}",
+        "}",
       ].join("");
-      document.head.appendChild(s);
+      // тег style строгий csp страницы молча выкидывает, и плеер вылезал голым. таблице, собранной
+      // из скрипта, csp не указ. старые браузеры ее не умеют, им остается тег
+      (function addStyles() {
+        try {
+          var sheet = new CSSStyleSheet();
+          sheet.replaceSync(CSS);
+          document.adoptedStyleSheets = Array.prototype.slice
+            .call(document.adoptedStyleSheets)
+            .concat([sheet]);
+        } catch (ex) {
+          var s = document.createElement("style");
+          s.textContent = CSS;
+          (document.head || document.documentElement).appendChild(s);
+        }
+      })();
+
+      // все, что видит человек. по умолчанию русский, другой язык просит тот, кто нас вставил
+      var TEXTS = {
+        ru: {
+          skip: "Пропустить",
+          opening: "Пропустить интро",
+          ending: "Пропустить эндинг",
+          play: "Пауза / воспроизведение (Space)",
+          plus90: "Пропустить 90 сек (N)",
+          next: "Следующая серия (Shift+N)",
+          mute: "Звук вкл / выкл (M)",
+          pip: "Картинка в картинке (P)",
+          full: "На весь экран (F)",
+          close: "Закрыть плеер (Esc)",
+          settings: "Настройки",
+          quality: "Качество",
+          speed: "Скорость",
+          autoskip: "Автопропуск",
+          autoskipHint: "Автопропуск интро/эндинг + след. серия (A)",
+          on: "✓ Включён",
+          off: "Выключен",
+          ads: "Реклама",
+          adsCut: "✓ Вырезать",
+          adsShow: "Показывать",
+          adsHint: "Сработает со следующего видео",
+          back5: "−5 сек",
+          forward5: "+5 сек",
+        },
+        en: {
+          skip: "Skip",
+          opening: "Skip intro",
+          ending: "Skip ending",
+          play: "Play / pause (Space)",
+          plus90: "Skip 90 s (N)",
+          next: "Next episode (Shift+N)",
+          mute: "Sound on / off (M)",
+          pip: "Picture in picture (P)",
+          full: "Full screen (F)",
+          close: "Close the player (Esc)",
+          settings: "Settings",
+          quality: "Quality",
+          speed: "Speed",
+          autoskip: "Auto skip",
+          autoskipHint: "Auto skip intro/ending + next episode (A)",
+          on: "✓ On",
+          off: "Off",
+          ads: "Ads",
+          adsCut: "✓ Cut out",
+          adsShow: "Show",
+          adsHint: "Takes effect from the next video",
+          back5: "−5 s",
+          forward5: "+5 s",
+        },
+      };
+
+      // что сказал о серии тот, кто нас вставил (команда ym-player-config или mount):
+      // lang, resume, startAt, place, skips, next, autoplay, adblock, full, speed. что значит каждое,
+      // расписано в readme, раздел про приложения
+      var cfg = {};
+      var onConfig = null; // открытый плеер подхватывает новое на лету
+      function applyConfig(data) {
+        for (var k in data) {
+          if (k !== "type") cfg[k] = data[k];
+        }
+        if (onConfig) onConfig();
+      }
+      function tx(key) {
+        return (TEXTS[cfg.lang] || TEXTS.ru)[key];
+      }
 
       var PICO = {
         play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
@@ -197,6 +350,18 @@
           localStorage.setItem("ymp-autoskip", v ? "1" : "0");
         } catch (ex) {}
       }
+      function getAdBlock() {
+        try {
+          return localStorage.getItem("ymp-adblock") !== "0";
+        } catch (ex) {
+          return true;
+        }
+      }
+      function saveAdBlock(v) {
+        try {
+          localStorage.setItem("ymp-adblock", v ? "1" : "0");
+        } catch (ex) {}
+      }
       // --- маркер авто-перехода на следующую серию ---
       // ended + автопропуск → закрываем плеер → родитель кликает следующую
       // серию → iframe пересоздаётся с новым документом. Origin у iframe тот же,
@@ -219,58 +384,86 @@
       }
 
       // таймкод: ключ = pathname из referrer или location
+      // раньше сюда падал весь хвост адреса, а в нем подписи, токены и start_from: каждый заход
+      // давал новый ключ, продолжить не мог никогда, а хранилище зарастало говном. одноразовое
+      // выкидываем, номер серии и озвучка остаются
+      var ONE_OFF =
+        /^(start_from|t|time|token|hash|.*sign|expires|exp|ts|_|hidden|hide|autoplay|muted|min_age|skip_button|parent_origin|d|pd|ref)$/i;
+      function placeOfPage() {
+        var ref = document.referrer || "";
+        var m = ref.match(/\/anime\/([^?#]+)/);
+        var base = m ? m[1] : location.pathname;
+        var kept = [];
+        new URLSearchParams(location.search).forEach(function (value, name) {
+          if (!ONE_OFF.test(name)) kept.push(name + "=" + value);
+        });
+        return base + (kept.length ? "?" + kept.sort().join("&") : "");
+      }
       function getTimeKey() {
         try {
-          var ref = document.referrer || "";
-          var m = ref.match(/\/anime\/([^?#]+)/);
-          var base = m ? m[1] : location.pathname;
-          var search = location.search || "";
-          return "ymp-time:" + base + search;
+          if (cfg.place) return "ymp-time:" + cfg.place;
+          // рамка внутри рамки (так живет cvh): адрес у нее один на все тайтлы, и без подсказки
+          // сверху мы бы продолжили чужую серию. не знаем, где мы, значит и не запоминаем
+          if (isInIframe && window.parent !== window.top) return "";
+          return "ymp-time:" + placeOfPage();
         } catch (ex) {
           return "";
         }
+      }
+      // ключ старых версий: место, сохраненное до обновления, терять обидно
+      function getOldTimeKey() {
+        var m = (document.referrer || "").match(/\/anime\/([^?#]+)/);
+        return "ymp-time:" + (m ? m[1] : location.pathname) + (location.search || "");
       }
       function getSavedTime() {
         var key = getTimeKey();
         if (!key) return 0;
         try {
-          return parseFloat(localStorage.getItem(key)) || 0;
+          return (
+            parseFloat(localStorage.getItem(key)) ||
+            parseFloat(localStorage.getItem(getOldTimeKey())) ||
+            0
+          );
         } catch (ex) {
           return 0;
         }
       }
+      // рядом с местом лежит время записи: «120|1767000000000». parseFloat читает только место,
+      // так что старая версия плеера об это не споткнется
       function saveTime(t) {
         var key = getTimeKey();
-        if (!key) return;
+        if (!key || !isFinite(t)) return;
         try {
-          if (t > 5) localStorage.setItem(key, String(Math.floor(t)));
+          if (t > 5) localStorage.setItem(key, Math.floor(t) + "|" + Date.now());
           else localStorage.removeItem(key);
+          if (getOldTimeKey() !== key) localStorage.removeItem(getOldTimeKey());
         } catch (ex) {}
       }
       // чистим старые таймкоды чтоб localStorage не разжирел. 100+ записей → режем до 50
+      // режем по времени записи, а не по секундам: раньше под нож шли серии, начатые вчера, а
+      // досмотренные год назад лежали вечно. у записей без времени оно ноль, они и уходят первыми
       function cleanOldTimecodes() {
         try {
           if (sessionStorage.getItem("ymp-tc-cleaned")) return;
           sessionStorage.setItem("ymp-tc-cleaned", "1");
-          var toRemove = [];
+          var found = [];
           for (var i = 0; i < localStorage.length; i++) {
             var k = localStorage.key(i);
-            if (k && k.indexOf("ymp-time:") === 0) toRemove.push(k);
+            if (k && k.indexOf("ymp-time:") === 0) {
+              found.push({ key: k, at: +String(localStorage.getItem(k)).split("|")[1] || 0 });
+            }
           }
-          if (toRemove.length > 100) {
-            toRemove.sort(function (a, b) {
-              return (
-                (parseFloat(localStorage.getItem(a)) || 0) -
-                (parseFloat(localStorage.getItem(b)) || 0)
-              );
+          if (found.length > 100) {
+            found.sort(function (a, b) {
+              return a.at - b.at;
             });
-            for (var j = 0; j < toRemove.length - 50; j++) {
-              localStorage.removeItem(toRemove[j]);
+            for (var j = 0; j < found.length - 50; j++) {
+              localStorage.removeItem(found[j].key);
             }
           }
         } catch (ex) {}
       }
-      cleanOldTimecodes();
+      if (!LIBRARY) cleanOldTimecodes();
 
       function fmt(sec) {
         if (!isFinite(sec)) return "0:00";
@@ -285,11 +478,22 @@
               String(ss).padStart(2, "0")
           : m + ":" + String(ss).padStart(2, "0");
       }
-      function btn(ico) {
+      function btn(ico, title) {
         var b = document.createElement("button");
+        b.type = "button";
         b.className = "ym-p-btn";
         b.innerHTML = ico;
+        b.title = title;
+        b.setAttribute("aria-label", title);
         return b;
+      }
+      // play() и картинка в картинке отказывают обещанием. отказ это норма (нет жеста, видео
+      // сменилось), и красная простыня в консоли никому не нужна
+      function quiet(run) {
+        try {
+          var p = run();
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        } catch (ex) {}
       }
 
       // skip-тайминги из URL (kodik пихает их в query: skip_button=[opening]0-89,[ending]1375-1409)
@@ -300,36 +504,146 @@
           var re = /\[(\w+)\](\d+)-(\d+)/g,
             m;
           while ((m = re.exec(raw)) !== null) {
-            var label =
-              m[1] === "opening"
-                ? "Пропустить интро"
-                : m[1] === "ending"
-                  ? "Пропустить эндинг"
-                  : "Пропустить";
-            skips.push({ label: label, start: +m[2], end: +m[3] });
+            skips.push({ kind: m[1], start: +m[2], end: +m[3] });
           }
         } catch (ex) {}
         // НЕ добавляем фолбэк — для alloha скипы берём из DOM оригинала
         return skips;
       }
       var skipRanges = parseSkips();
+      // приложение знает заставку точнее, чем адрес плеера. пустой список значит «не знаю»
+      function readSkips(list) {
+        if (!Array.isArray(list)) return [];
+        return list
+          .filter(function (r) {
+            return r && r.start >= 0 && r.end > r.start && isFinite(r.end);
+          })
+          .map(function (r) {
+            return { kind: String(r.kind), start: +r.start, end: +r.end };
+          });
+      }
+      function skipLabel(kind) {
+        return tx(kind === "opening" || kind === "ending" ? kind : "skip");
+      }
+
+      // --- реклама и видео на странице ---
+      // метки рекламных коробок: vast и vpaid плееров, ima, прероллы
+      var AD_BOX = /(^|[\s_-])(rmp-ad|vast|vpaid|ima|preroll|advert\w*)([\s_-]|$)/i;
+      // просто «ad» верим только у самого видео (cvh зовет свой ролик cvh-host-ad-video). у
+      // коробок вокруг это слово значит что угодно, хоть «рекламы нет»
+      var AD_VIDEO = /(^|[\s_-])ads?([\s_-]|$)/i;
+      function marks(el) {
+        return (el.getAttribute("class") || "") + " " + (el.id || "");
+      }
+      function inAdBox(el) {
+        if (el.tagName === "VIDEO" && AD_VIDEO.test(marks(el))) return true;
+        for (var n = el, i = 0; n && n.nodeType === 1 && i < 4; i++) {
+          if (AD_BOX.test(marks(n))) return true;
+          n = n.parentElement;
+        }
+        return false;
+      }
+
+      // видео прячут и в открытую тень (cvh), обычный querySelector туда не смотрит. полный обход
+      // страницы штука не бесплатная, поэтому не чаще раза в секунду
+      var roots = [document];
+      var rootsAt = 0;
+      function videoRoots() {
+        if (Date.now() - rootsAt < 1000) return roots;
+        rootsAt = Date.now();
+        roots = [document];
+        for (var i = 0; i < roots.length; i++) {
+          var all = roots[i].querySelectorAll("*");
+          for (var j = 0; j < all.length; j++) {
+            if (all[j].shadowRoot) roots.push(all[j].shadowRoot);
+          }
+        }
+        return roots;
+      }
+      function allVideos() {
+        var found = [];
+        videoRoots().forEach(function (root) {
+          root.querySelectorAll("video").forEach(function (v) {
+            found.push(v);
+          });
+        });
+        return found;
+      }
+
+      // сама серия, а не рекламный ролик рядом. из нескольких берем самое длинное: у рекламы и
+      // заставок длина в секундах, а раньше хватали первое попавшееся
+      function mainVideo() {
+        var best = null;
+        allVideos().forEach(function (v) {
+          if (!(v.currentSrc || v.src || v.srcObject) || inAdBox(v)) return;
+          if (!best || (v.duration || 0) > (best.duration || 0)) best = v;
+        });
+        return best;
+      }
+
+      // ролик крутится прямо сейчас. серия в это время стоит, и наш плеер поверх только мешал бы:
+      // звук рекламы есть, а видно черный экран и кнопку, которая не жмется
+      function adOnScreen() {
+        return allVideos().some(function (v) {
+          return (
+            !v.paused &&
+            !v.ended &&
+            v.readyState >= 2 &&
+            v.getClientRects().length > 0 &&
+            !v.closest("#ym-player") &&
+            inAdBox(v)
+          );
+        });
+      }
+
+      function readyVideo() {
+        var v = mainVideo();
+        return v && v.readyState >= 2 && !adOnScreen() ? v : null;
+      }
 
       // ищем оригинальную skip-кнопку в DOM. селекторы на все известные плееры,
       // если какой-то не покрыт — ну, добавим когда найдём
       var ORIG_SKIP_SELECTORS =
         '.skip_button, .vjs-skip-button, [class*="skip" i]:not(script):not(style), [class*="Skip"]:not(script):not(style), button[class*="intro"], button[class*="Intro"]';
 
+      // «перемотать на 10 секунд» зовут тем же словом skip, а автопропуск по такой кнопке улетел
+      // бы в конец серии
+      var NOT_INTRO = /forward|back|rewind|вперед|вперёд|назад/i;
+
+      // видна ли кнопка человеку. kodik держит свою пустой и с opacity 0, и по одному display мы
+      // зеркалили ее с первой секунды и до титров
+      function isShown(el) {
+        var r = el.getBoundingClientRect();
+        if (r.width < 16 || r.height < 8) return false;
+        for (var n = el; n && n.nodeType === 1; n = n.parentElement) {
+          var st = getComputedStyle(n);
+          if (st.display === "none" || st.visibility === "hidden" || +st.opacity < 0.1) return false;
+        }
+        return true;
+      }
+
+      function origSkipText(el) {
+        return (
+          el.textContent.trim() ||
+          el.getAttribute("aria-label") ||
+          el.getAttribute("title") ||
+          ""
+        ).trim();
+      }
+
       function findOrigSkipBtn() {
         var els = document.querySelectorAll(ORIG_SKIP_SELECTORS);
         for (var i = 0; i < els.length; i++) {
           var el = els[i];
-          // только видимые кнопки (display !== none, offsetParent !== null)
-          if (
-            el.offsetParent !== null ||
-            getComputedStyle(el).display !== "none"
-          ) {
-            return el;
-          }
+          // у нашей собственной кнопки тоже skip в классе. однажды показавшись, она находила сама
+          // себя, висела вечно, а клик по ней уходил в бесконечную рекурсию
+          if (el.closest("#ym-player")) continue;
+          // «пропустить через 15 с» в рекламе это не заставка
+          if (inAdBox(el)) continue;
+          var text = origSkipText(el);
+          if (!text || text.length > 40) continue;
+          if (NOT_INTRO.test(text + " " + (el.getAttribute("class") || ""))) continue;
+          if (isShown(el)) return el;
         }
         return null;
       }
@@ -373,18 +687,28 @@
         return items;
       }
 
+      // какое качество стоит прямо сейчас. kodik метит его классом current, меню allplay через aria
+      function isChosen(el) {
+        return (
+          el.getAttribute("aria-checked") === "true" ||
+          /(^|\s)(current|active|selected)(\s|$)/.test(el.getAttribute("class") || "")
+        );
+      }
+
       var awaitingVideo = false;
 
-      function activatePlayer() {
+      // auto: зовем себя сами внутри рамки, а не по просьбе. тогда esc нас не отменяет: он там
+      // чаще значит «выйти из полного экрана»
+      function activatePlayer(auto) {
         if (
           document.getElementById("ym-player") ||
           document.getElementById("ym-p-loading")
         )
           return;
 
-        var v = document.querySelector("video:not(.rmp-ad-vast-video-player)");
+        var v = readyVideo();
         // если видео готово и может воспроизводиться — сразу открываем
-        if (v && (v.currentSrc || v.src) && v.readyState >= 2) {
+        if (v) {
           openP(v);
           return;
         }
@@ -407,25 +731,34 @@
             cleanup();
           }
         }
-        document.addEventListener("keydown", onEscLoading);
+        if (!auto) document.addEventListener("keydown", onEscLoading);
+
+        // события видео из тени наружу не выходят вообще, их надо ловить в самой тени
+        var heard = [];
+        function listen() {
+          videoRoots().forEach(function (root) {
+            if (heard.indexOf(root) >= 0) return;
+            heard.push(root);
+            root.addEventListener("canplay", onMediaReady, true);
+            root.addEventListener("playing", onMediaReady, true);
+          });
+        }
 
         function cleanup() {
           awaitingVideo = false;
           clearInterval(pollTimer);
-          if (obs) {
-            obs.disconnect();
-            obs = null;
-          }
           document.removeEventListener("keydown", onEscLoading);
-          document.removeEventListener("canplay", onMediaReady, true);
-          document.removeEventListener("playing", onMediaReady, true);
+          heard.forEach(function (root) {
+            root.removeEventListener("canplay", onMediaReady, true);
+            root.removeEventListener("playing", onMediaReady, true);
+          });
           var ld = document.getElementById("ym-p-loading");
           if (ld) ld.remove();
         }
 
         function onVideoReady() {
-          var v2 = document.querySelector("video:not(.rmp-ad-vast-video-player)");
-          if (v2 && (v2.currentSrc || v2.src) && v2.readyState >= 2) {
+          var v2 = readyVideo();
+          if (v2) {
             cleanup();
             openP(v2);
             return true;
@@ -436,40 +769,24 @@
         function onMediaReady(e) {
           if (e.target && e.target.tagName === "VIDEO") onVideoReady();
         }
-        document.addEventListener("canplay", onMediaReady, true);
-        document.addEventListener("playing", onMediaReady, true);
+        listen();
 
         // просто ждём пока видео станет готовым. НЕ ретраим clickPlayOnce —
         // повторные клики во время загрузки HLS ломают SourceBuffer
         // (audio bufferAppendError → recoverMediaError → "по кадрово"-проигрывание).
         // poll — страховка первых секунд (видео могло стать готовым до навески
         // слушателей); по таймауту гаснет ТОЛЬКО poll, canplay/playing ждут дальше
+        // он же находит новые тени. минуты хватает: плеер к этому времени себя уже построил
         var attempts = 0;
         var pollTimer = setInterval(function () {
           attempts++;
           if (onVideoReady()) return; // cleanup() уже вызван внутри
-          if (attempts >= 50) {
+          listen();
+          if (attempts >= 120) {
             clearInterval(pollTimer);
-            console.log("[128 Player] видео не запущено за 15с — ждём play юзера");
+            console.log("[128 Player] видео не запущено за минуту — ждём play юзера");
           }
-        }, 300);
-
-        // MutationObserver: следим за src и новыми video-элементами
-        var obs = new MutationObserver(function () {
-          onVideoReady();
-        });
-        obs.observe(document.body, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ["src"],
-        });
-        setTimeout(function () {
-          if (obs) {
-            obs.disconnect();
-            obs = null;
-          }
-        }, 16000);
+        }, 500);
       }
 
       // --- автозапуск после авто-переключения серии ---
@@ -484,6 +801,12 @@
         if (!isInIframe) return;
         if (!getAutoSkip()) return;
         if (!consumeAutoNext()) return;
+        startForUser();
+      }
+      var started = false;
+      function startForUser() {
+        if (started) return;
+        started = true;
         var clicked = false;
         var played = false;
         var tries = 0;
@@ -493,10 +816,8 @@
             clearInterval(iv);
             return;
           }
-          var v = document.querySelector(
-            "video:not(.rmp-ad-vast-video-player)",
-          );
-          if (v && (v.currentSrc || v.src)) {
+          var v = mainVideo();
+          if (v) {
             // видео уже поехало само — лезть не надо
             if (!v.paused) {
               clearInterval(iv);
@@ -538,13 +859,14 @@
             // elementFromPoint по центру НЕ используем: там может быть кликандер
             clicked = true;
             var btn = document.querySelector(AUTOPLAY_BTN_SELECTORS);
+            var idle = document.querySelector("video");
             if (btn) btn.click();
-            else if (v) v.click();
+            else if (idle) idle.click();
           }
           if (tries >= 15) clearInterval(iv);
         }, 1000);
       }
-      tryAutoplayNext();
+      if (!LIBRARY) tryAutoplayNext();
 
       // слушаем postMessage. кто пингует — тот и главный, мы подчиняемся.
       // источники фильтруем: команды — только от родительской цепочки (грид
@@ -553,79 +875,269 @@
       function isParentSource(src) {
         return src === window.parent || src === window.top;
       }
-      function isChildIframeSource(src) {
-        if (!src) return false;
-        var ifr = document.querySelectorAll("iframe");
-        for (var i = 0; i < ifr.length; i++) {
-          try {
-            if (ifr[i].contentWindow === src) return true;
-          } catch (ex) {}
+      // искать рамку в документе нельзя: cvh держит свою в тени, и querySelectorAll ее не видит.
+      // parent и top у чужого окна прочесть можно, а подделать нет
+      function isChildSource(src) {
+        try {
+          return !!src && src !== window && src.parent === window;
+        } catch (ex) {
+          return false;
         }
-        return false;
       }
+      // рамка в рамке говорит сразу наверх, поэтому верхняя страница верит всему своему дереву
+      function isOwnTree(src) {
+        try {
+          return !!src && src !== window && src.top === window;
+        } catch (ex) {
+          return false;
+        }
+      }
+      function post(win, what) {
+        try {
+          win.postMessage(what, "*");
+        } catch (ex) {}
+      }
+
+      // команды сверху достаются только прямым рамкам, а видео часто сидит на этаж ниже, и туда
+      // не доходило ничего: ни «открой», ни «закрой». передаем дальше сами. кто опоздал родиться,
+      // тому повторяем все, что уже сказано
+      var kids = [];
+      var told = { ping: false, open: false };
+      function passDown(what) {
+        if (!isInIframe) return; // верхняя страница командует, а не передает
+        document.querySelectorAll("iframe").forEach(function (f) {
+          if (f.contentWindow && kids.indexOf(f.contentWindow) < 0) post(f.contentWindow, what);
+        });
+        kids.forEach(function (kid) {
+          post(kid, what);
+        });
+      }
+      function greet(kid) {
+        if (!isInIframe) return;
+        if (told.ping) post(kid, "ym-player-ping");
+        // место на сайте знаем мы, а не она: ее собственный адрес одинаков у всех тайтлов
+        var note = { type: "ym-player-config", place: cfg.place || placeOfPage() };
+        for (var k in cfg) note[k] = cfg[k];
+        post(kid, note);
+        if (told.open) post(kid, "ym-open-player");
+      }
+
+      function lockScroll(on) {
+        document.documentElement.classList.toggle("ym-p-lock", on);
+      }
+
       // наш плеер открыт в child-iframe → свой FAB на странице не нужен
       var iframePlayerOpen = false;
+      function setFrameOpen(open) {
+        iframePlayerOpen = open;
+        var fab = document.getElementById("ym-p-fab");
+        if (fab) fab.style.display = open ? "none" : "flex";
+      }
 
-      window.addEventListener("message", function (e) {
-        if (e.data === "ym-player-ping") {
+      function onCommand(e) {
+        var data = e.data;
+        if (data === "ym-player-ping") {
           if (!isParentSource(e.source)) return;
           managed = true;
+          told.ping = true;
           var fab = document.getElementById("ym-p-fab");
           if (fab) fab.style.display = "none";
           try { e.source.postMessage("ym-player-pong", "*"); }
           catch (ex) { window.top.postMessage("ym-player-pong", "*"); }
+          passDown(data);
+          return;
+        }
+        // рамка внутри нас проснулась и ждет указаний
+        if (data === "ym-player-ready") {
+          if (!isChildSource(e.source)) return;
+          kids = kids.filter(function (kid) {
+            return !kid.closed;
+          });
+          if (kids.indexOf(e.source) < 0) kids.push(e.source);
+          greet(e.source);
           return;
         }
         // pong от iframe — значит грид обнаружил плеер, FAB не нужен
-        if (e.data === "ym-player-pong") {
-          if (!isChildIframeSource(e.source)) return;
+        if (data === "ym-player-pong") {
+          if (!isChildSource(e.source)) return;
           managed = true;
           var fab = document.getElementById("ym-p-fab");
           if (fab) fab.style.display = "none";
           return;
         }
         // плеер в iframe открылся/закрылся — прячем/возвращаем свой FAB
-        if (e.data === "ym-player-opened" || e.data === "ym-player-closed") {
-          if (!isChildIframeSource(e.source)) return;
-          iframePlayerOpen = e.data === "ym-player-opened";
-          var fab = document.getElementById("ym-p-fab");
-          if (fab) fab.style.display = iframePlayerOpen ? "none" : "flex";
+        // ушел на следующую серию это тоже «закрылся»: «closed» он в этот раз не шлет, см. bNext
+        if (
+          data === "ym-player-opened" ||
+          data === "ym-player-closed" ||
+          data === "ym-next-episode"
+        ) {
+          if (isOwnTree(e.source)) setFrameOpen(data === "ym-player-opened");
+          // мы сами рамка, а плеер открылся этажом ниже: прячем и свою полосу прокрутки
+          else if (isChildSource(e.source)) lockScroll(data === "ym-player-opened");
           return;
         }
-        if (e.data === "ym-close-player") {
+        if (data === "ym-close-player") {
           if (!isParentSource(e.source)) return;
+          told.open = false;
           var closeBtn = document.querySelector(".ym-p-close");
           if (closeBtn) closeBtn.click();
+          passDown(data);
           return;
         }
-        if (e.data !== "ym-open-player") return;
+        if (data && data.type === "ym-player-config") {
+          if (!isParentSource(e.source)) return;
+          applyConfig(data);
+          if (data.adblock === true || data.adblock === false) saveAdBlock(data.adblock);
+          if (data.adblock !== undefined) adFilterOn = data.adblock === true;
+          if (data.autoplay) startForUser();
+          passDown(data);
+          return;
+        }
+        if (data !== "ym-open-player") return;
         if (!isParentSource(e.source)) return;
+        told.open = true;
         activatePlayer();
-      });
+        passDown(data);
+      }
 
-      function openP(video) {
-        if (document.getElementById("ym-player")) return;
+      // --- блокировщик рекламы ---
+      // режем сами запросы к рекламным сетям, ролик тогда просто не находится, и плеер идет дальше.
+      // страницу не обманываем: ни поддельных ответов, ни масок от проверок. заметил плеер и не
+      // играет, значит владелец выключает фильтр в настройках, и все
+      // это фильтр для tampermonkey, где другого нет: он ставится после скриптов страницы и ловит
+      // только то, что плеер спросил позже. в расширении и в приложении запросы режет браузер
+      var adFilterOn = getAdBlock();
+      function isAdUrl(address) {
+        var url;
+        try {
+          url = new URL(address, location.href);
+        } catch (ex) {
+          return false;
+        }
+        return AD_HOSTS.some(function (entry) {
+          var cut = entry.indexOf("/");
+          var host = cut < 0 ? entry : entry.slice(0, cut);
+          // точка перед хостом обязательна: иначе вместе с xcec.ru закрылся бы и notxcec.ru
+          return (
+            (url.hostname === host || url.hostname.endsWith("." + host)) &&
+            url.pathname.indexOf(cut < 0 ? "/" : entry.slice(cut)) === 0
+          );
+        });
+      }
+      function installAdFilter() {
+        // такого адреса нет, и браузер сам честно ответит ошибкой сети. придумывать ошибку руками
+        // нельзя: у запроса полдюжины событий, хоть одно забудешь, и плеер ждет вечно
+        var NOWHERE = "blob:null/ym-ad";
+        function cut(address) {
+          return adFilterOn && isAdUrl(address);
+        }
+        var open = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function (method, address) {
+          var args = Array.prototype.slice.call(arguments);
+          if (cut(address)) args[1] = NOWHERE;
+          return open.apply(this, args);
+        };
+        var load = window.fetch;
+        if (load) {
+          window.fetch = function (what) {
+            var address = what && what.url ? what.url : what;
+            return cut(address) ? load.call(window, NOWHERE) : load.apply(window, arguments);
+          };
+        }
+        [HTMLScriptElement, HTMLIFrameElement].forEach(function (kind) {
+          var src = Object.getOwnPropertyDescriptor(kind.prototype, "src");
+          if (!src || !src.set) return;
+          Object.defineProperty(kind.prototype, "src", {
+            configurable: true,
+            enumerable: src.enumerable,
+            get: src.get,
+            set: function (address) {
+              src.set.call(this, cut(address) ? NOWHERE : address);
+            },
+          });
+        });
+      }
+
+      if (!LIBRARY) {
+        // только внутри рамок: там плеер. на обычных страницах чужие запросы не наше дело
+        if (isInIframe && HOST.adblock !== "host") installAdFilter();
+        window.addEventListener("message", onCommand);
+        if (isInIframe) {
+          post(window.top, "ym-player-ready");
+          if (window.parent !== window.top) post(window.parent, "ym-player-ready");
+        }
+      }
+
+      // opts есть только у mount: там вместо настоящего видео его двойник, который говорит с чужой
+      // рамкой сообщениями. двигать нечего, поэтому просто ложимся поверх opts.stage
+      function openP(video, opts) {
+        if (document.getElementById("ym-player")) return null;
+        var stage = opts ? opts.stage : null;
 
         // прячем FAB пока плеер открыт
         var fab = document.getElementById("ym-p-fab");
         if (fab) fab.style.display = "none";
 
         var wasPaused = video.paused;
-        var origStyle = video.getAttribute("style") || "";
-        var origParent = video.parentElement;
-        var origNext = video.nextSibling;
+        var origStyle = "";
+        // parentNode, а не parentElement: у видео в тени родитель это сама тень, а она не элемент
+        var origParent = null;
+        var origNext = null;
+        if (!stage) {
+          origStyle = video.getAttribute("style") || "";
+          origParent = video.parentNode;
+          origNext = video.nextSibling;
+          video.removeAttribute("style");
+        }
 
-        video.removeAttribute("style");
+        // что случилось, говорим наверх. в mount наверху никого, там обычные обработчики
+        function tell(what) {
+          if (opts) {
+            var heard = {
+              "ym-player-closed": opts.onClose,
+              "ym-next-episode": opts.onNext,
+              "ym-player-fullscreen": opts.onFullscreen,
+            }[what];
+            if (heard) heard();
+          } else if (isInIframe || what === "ym-next-episode") {
+            post(window.top, what);
+            if (window.parent !== window.top) post(window.parent, what);
+          }
+        }
+
+        // длины может еще не быть, и раньше Math.min(NaN) прилетал прямо в currentTime, а тот на
+        // такое кидает исключение и роняет обработчик
+        function seekTo(sec) {
+          if (!isFinite(sec)) return;
+          var end = isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+          try {
+            video.currentTime = Math.max(0, Math.min(end, sec));
+          } catch (ex) {}
+        }
+        function playIt() {
+          quiet(function () {
+            return video.play();
+          });
+        }
+        function togglePlay() {
+          video.paused ? playIt() : video.pause();
+        }
 
         var ov = document.createElement("div");
         ov.id = "ym-player";
+        if (stage) {
+          ov.className = "ym-p-stage";
+          ov.tabIndex = -1; // чтобы клавиши было кому слушать, см. конец openP
+        }
         var cl = document.createElement("div");
         cl.className = "ym-p-close";
+        cl.title = tx("close");
         cl.innerHTML = PICO.close;
         var ct = document.createElement("div");
         ct.className = "ym-p-controls";
 
-        var bPlay = btn(PICO.play);
+        var bPlay = btn(PICO.play, tx("play"));
         var prog = document.createElement("div");
         prog.className = "ym-p-prog";
         var pBuf = document.createElement("div");
@@ -646,7 +1158,7 @@
 
         var vw = document.createElement("div");
         vw.className = "ym-p-vol";
-        var bVol = btn(PICO.vol);
+        var bVol = btn(PICO.vol, tx("mute"));
         var vol = document.createElement("input");
         vol.type = "range";
         vol.min = "0";
@@ -666,22 +1178,32 @@
         }
         video.addEventListener("ratechange", onRateChange);
         // кнопка +90с (скип интро)
-        var bSkip90 = btn(PICO.skip90);
-        bSkip90.title = "Пропустить 90 сек (N)";
+        var bSkip90 = btn(PICO.skip90, tx("plus90"));
         bSkip90.addEventListener("click", function (e) {
           e.stopPropagation();
-          video.currentTime = Math.min(video.duration, video.currentTime + 90);
+          seekTo(video.currentTime + 90);
         });
 
-        var bPip = btn(PICO.pip);
-        var bFs = btn(PICO.fs);
+        var bPip = btn(PICO.pip, tx("pip"));
+        if (!video.requestPictureInPicture) bPip.style.display = "none";
+        var bFs = btn(PICO.fs, tx("full"));
 
         // --- skip-кнопка (авто) ---
         // Два режима: 1) по таймингам из URL (kodik), 2) зеркало оригинальной кнопки (alloha и др.)
         var skipBtn = document.createElement("div");
         skipBtn.className = "ym-p-skip";
-        skipBtn.textContent = "Пропустить";
+        skipBtn.textContent = tx("skip");
         var origSkipRef = null; // ссылка на оригинальную кнопку (для alloha)
+        // отрезки серии: сперва те, что прислало приложение, а без них те, что лежат в адресе
+        var hostSkips = readSkips(cfg.skips);
+        function ranges() {
+          return hostSkips.length ? hostSkips : skipRanges;
+        }
+        function rangeNow() {
+          return ranges().filter(function (r) {
+            return video.currentTime >= r.start && video.currentTime < r.end;
+          })[0];
+        }
         skipBtn.addEventListener("click", function (e) {
           e.stopPropagation();
           // если есть оригинальная кнопка — кликаем по ней
@@ -691,24 +1213,28 @@
             return;
           }
           // иначе используем skipRanges (kodik)
-          for (var i = 0; i < skipRanges.length; i++) {
-            var sr = skipRanges[i];
-            if (video.currentTime >= sr.start && video.currentTime < sr.end) {
-              video.currentTime = sr.end;
-              break;
-            }
-          }
+          var sr = rangeNow();
+          if (sr) seekTo(sr.end);
         });
 
         // --- кнопка следующей серии ---
-        var bNext = btn(PICO.next);
-        bNext.title = "Следующая серия (Shift+N)";
+        var bNext = btn(PICO.next, tx("next"));
         bNext.addEventListener("click", function (e) {
           e.stopPropagation();
           // закрываем плеер и отправляем команду родителю
-          closeP();
-          window.top.postMessage("ym-next-episode", "*");
+          // «closed» при этом не шлем: для грида это «юзер закрыл сам», и он выключал наш плеер
+          // насовсем. нажал «дальше» один раз, и со следующей серии опять чужой плеер
+          // а если приложение обещало следующую серию (next: true), то и закрываться незачем: оно
+          // сейчас выкинет всю рамку, и чужой плеер только мелькнул бы на полсекунды
+          if (cfg.next === true) video.pause();
+          else closeP(true);
+          tell("ym-next-episode");
         });
+        // последняя серия, дальше идти некуда
+        function syncNext() {
+          bNext.style.display = cfg.next === false ? "none" : "";
+        }
+        syncNext();
 
         // --- автопропуск: только state. UI — в settings-dropdown (см. ниже).
         // _asItemRef выставится, когда settings-пункт будет создан.
@@ -719,15 +1245,15 @@
           saveAutoSkip(autoSkipOn);
           if (_asItemRef) {
             _asItemRef.classList.toggle("active", autoSkipOn);
-            _asItemRef.textContent = autoSkipOn ? "✓ Включён" : "Выключен";
+            _asItemRef.textContent = tx(autoSkipOn ? "on" : "off");
           }
         }
 
         // авто-переключение на следующую серию по окончанию видео
         function onVideoEnded() {
-          if (autoSkipOn) {
+          if (autoSkipOn && cfg.next !== false) {
             // новый документ iframe увидит маркер и сам нажмёт play
-            markAutoNext();
+            if (!stage) markAutoNext();
             bNext.click();
           }
         }
@@ -739,7 +1265,7 @@
         settingsWrap.className = "ym-p-popup";
         var settingsBtn = document.createElement("span");
         settingsBtn.className = "ym-p-speed ym-p-settings-btn";
-        settingsBtn.title = "Настройки";
+        settingsBtn.title = tx("settings");
         settingsBtn.innerHTML = PICO.gear;
         var settingsMenu = document.createElement("div");
         settingsMenu.className = "ym-p-popup-menu ym-p-settings-menu";
@@ -781,9 +1307,9 @@
           return { sect: sect, list: list, val: val };
         }
 
-        var qSect = makeSection("Качество", true);
-        var spdSect = makeSection("Скорость", true);
-        var asSect = makeSection("Автопропуск", false);
+        var qSect = makeSection(tx("quality"), true);
+        var spdSect = makeSection(tx("speed"), true);
+        var asSect = makeSection(tx("autoskip"), false);
 
         // пока качество не собрали — скрываем секцию
         qSect.sect.style.display = "none";
@@ -791,6 +1317,10 @@
         function fmtSpeed(sp) {
           return sp + "x";
         }
+
+        // не каждая чужая рамка слушает команду скорости. меню, которое ничего не меняет, хуже, чем
+        // никакого
+        if (cfg.speed === false) spdSect.sect.style.display = "none";
 
         // --- заполняем Скорость ---
         spdSect.val.textContent = fmtSpeed(savedSpd);
@@ -819,8 +1349,8 @@
         // --- Автопропуск (toggle) ---
         var asItem = document.createElement("button");
         asItem.className = "ym-p-popup-item" + (autoSkipOn ? " active" : "");
-        asItem.textContent = autoSkipOn ? "✓ Включён" : "Выключен";
-        asItem.title = "Автопропуск интро/эндинг + след. серия (A)";
+        asItem.textContent = tx(autoSkipOn ? "on" : "off");
+        asItem.title = tx("autoskipHint");
         asItem.addEventListener("click", function (e) {
           e.stopPropagation();
           toggleAutoSkip();
@@ -829,6 +1359,27 @@
         _asItemRef = asItem;
 
         settingsMenu.append(qSect.sect, spdSect.sect, asSect.sect);
+
+        // реклама: выключатель только там, где режем ее мы сами. когда это делает браузер или
+        // приложение, он живет у них, а второй только врал бы
+        if (isInIframe && !stage && HOST.adblock !== "host" && cfg.adblock !== "host") {
+          var adSect = makeSection(tx("ads"), false);
+          var adItem = document.createElement("button");
+          var syncAds = function () {
+            adItem.className = "ym-p-popup-item" + (getAdBlock() ? " active" : "");
+            adItem.textContent = tx(getAdBlock() ? "adsCut" : "adsShow");
+          };
+          adItem.title = tx("adsHint");
+          adItem.addEventListener("click", function (e) {
+            e.stopPropagation();
+            adFilterOn = !getAdBlock();
+            saveAdBlock(adFilterOn);
+            syncAds();
+          });
+          syncAds();
+          adSect.list.appendChild(adItem);
+          settingsMenu.append(adSect.sect);
+        }
 
         settingsBtn.addEventListener("click", function (e) {
           e.stopPropagation();
@@ -853,6 +1404,13 @@
           qSect.list.innerHTML = "";
           var autoClicked = false;
           var activeLabel = null;
+          // что уже играет, знает сам плеер. не говорит, тогда подписываем первым, как и раньше
+          var chosen = items.filter(function (qObj) {
+            return qObj.el && isChosen(qObj.el);
+          })[0];
+          var known = items.some(function (qObj) {
+            return qObj.label === savedQ;
+          });
           items.forEach(function (qObj) {
             var it = document.createElement("button");
             it.className = "ym-p-popup-item";
@@ -870,10 +1428,11 @@
               // выбрали значение — секцию схлопываем, чтобы юзер не закрывал руками
               qSect.sect.classList.remove("open");
             });
-            if (savedQ && qObj.label === savedQ) {
+            if (known ? qObj.label === savedQ : qObj === chosen) {
               it.classList.add("active");
               activeLabel = qObj.label;
-              if (!autoClicked && qObj.el) {
+              // сохраненное качество уже стоит, и клик по нему только перезагрузил бы видео с нуля
+              if (known && qObj !== chosen && !autoClicked && qObj.el) {
                 autoClicked = true;
                 setTimeout(function () {
                   qObj.el.click();
@@ -889,8 +1448,10 @@
 
         // пробуем собрать quality
         var qIntervals = []; // для очистки при closeP
-        var initQ = collectQualities();
-        if (initQ.length) {
+        var initQ = stage ? [] : collectQualities();
+        if (stage) {
+          // качество переключает чужая рамка, а достать до ее кнопок отсюда нельзя
+        } else if (initQ.length) {
           fillQualityMenu(initQ);
         } else if (initQ._allplayQualityBtn) {
           // allplay: нужно кликнуть кнопку, подождать рендер, собрать пункты
@@ -978,10 +1539,10 @@
         zoneR.className = "ym-p-zone";
         var icoL = document.createElement("div");
         icoL.className = "ym-p-zone-icon";
-        icoL.innerHTML = PICO.rew5 + "<span>−5 сек</span>";
+        icoL.innerHTML = PICO.rew5 + "<span>" + tx("back5") + "</span>";
         var icoR = document.createElement("div");
         icoR.className = "ym-p-zone-icon";
-        icoR.innerHTML = PICO.fwd5 + "<span>+5 сек</span>";
+        icoR.innerHTML = PICO.fwd5 + "<span>" + tx("forward5") + "</span>";
         zoneL.appendChild(icoL);
         zoneR.appendChild(icoR);
         zones.append(zoneL, zoneR);
@@ -1058,7 +1619,10 @@
         }
 
         // одиночный клик/tap на зонах — play/pause, но НЕ если был drag или double-tap
+        // пальцем первый тап только показывает спрятанные кнопки, иначе на телефоне до них не
+        // добраться, не поставив серию на паузу
         var clickTimer = null;
+        var revealed = false;
         function zoneInteract(zone, e) {
           e.stopPropagation();
           if (drag) return;
@@ -1066,16 +1630,19 @@
           var seekFn, ico;
           if (zone === zoneL) {
             seekFn = function () {
-              video.currentTime = Math.max(0, video.currentTime - 5);
+              seekTo(video.currentTime - 5);
             };
             ico = icoL;
           } else {
             seekFn = function () {
-              video.currentTime = Math.min(video.duration, video.currentTime + 5);
+              seekTo(video.currentTime + 5);
             };
             ico = icoR;
           }
+          var onlyShow = revealed;
+          revealed = false;
           if (handleDoubleTap(zone, seekFn, ico)) return;
+          if (onlyShow) return;
           // одиночный — play/pause с задержкой (ждём возможный второй tap)
           if (clickTimer) {
             clearTimeout(clickTimer);
@@ -1084,7 +1651,7 @@
           }
           clickTimer = setTimeout(function () {
             clickTimer = null;
-            video.paused ? video.play() : video.pause();
+            togglePlay();
           }, 350);
         }
         zoneL.addEventListener("click", function (e) {
@@ -1094,20 +1661,27 @@
           zoneInteract(zoneR, e);
         });
 
-        ov.append(cl, skipBtn, video, zones, centerIco, bufSpinner, ct);
-        document.body.appendChild(ov);
-        // top-страница прячет свой FAB «128 Player», пока оверлей открыт в iframe
-        if (isInIframe) {
-          try {
-            window.top.postMessage("ym-player-opened", "*");
-          } catch (ex) {}
+        if (stage) {
+          ov.append(cl, skipBtn, zones, centerIco, bufSpinner, ct);
+          stage.appendChild(ov);
+          ov.focus({ preventScroll: true });
+        } else {
+          ov.append(cl, skipBtn, video, zones, centerIco, bufSpinner, ct);
+          document.body.appendChild(ov);
+          lockScroll(true);
         }
+        // top-страница прячет свой FAB «128 Player», пока оверлей открыт в iframe
+        tell("ym-player-opened");
         // восстанавливаем сохранённый таймкод
-        var savedTime = getSavedTime();
+        // приложение может помнить место само: тогда наше хранилище молчит, иначе два разных места
+        // дергали бы серию туда и сюда. его место берем один раз, а не при каждом открытии
+        var ownPlace = !stage && cfg.resume !== false;
+        var savedTime = +cfg.startAt || (ownPlace ? getSavedTime() : 0);
+        cfg.startAt = 0;
         if (savedTime > 0) {
           function applyTime() {
             if (video.duration && savedTime < video.duration - 2)
-              video.currentTime = savedTime;
+              seekTo(savedTime);
           }
           if (video.duration) {
             applyTime();
@@ -1125,10 +1699,8 @@
         // play() может быть заблокирован autoplay policy если user activation
         // истёк (например, после авто-открытия overlay). Глушим unhandled rejection —
         // видео просто останется на паузе, пользователь тыкнет play сам.
-        try {
-          var pP = video.play();
-          if (pP && typeof pP.catch === "function") pP.catch(function () {});
-        } catch (ex) {}
+        // чужую рамку не трогаем: там серия либо уже идет, либо владелец сам ее остановил
+        if (!stage) playIt();
 
         // блокируем события от плеера-хоста
         ov.addEventListener("mousedown", function (e) {
@@ -1146,7 +1718,8 @@
           ov.style.cursor = "";
           clearTimeout(ht);
           ht = setTimeout(function () {
-            if (!video.paused) {
+            // открытое меню не прячем: раньше оно исчезало прямо под рукой
+            if (!video.paused && !settingsMenu.classList.contains("open")) {
               ct.classList.add("hidden");
               cl.style.opacity = "0";
               ov.style.cursor = "none";
@@ -1154,9 +1727,29 @@
           }, 3000);
         }
         ov.addEventListener("mousemove", show);
-        ov.addEventListener("touchstart", show, { passive: true });
+        ov.addEventListener("touchstart", function () {
+          revealed = ct.classList.contains("hidden");
+          show();
+        }, { passive: true });
         show();
 
+        // реклама плеера крутится в соседнем видео под нами. уходим с экрана, пусть ее видно и
+        // можно закрыть ее же кнопкой, и возвращаемся, когда она кончится
+        var away = false;
+        function setAway(on) {
+          if (away === on) return;
+          away = on;
+          ov.classList.toggle("ym-p-away", on);
+          if (!on) show();
+        }
+        var adWatch = stage
+          ? 0
+          : setInterval(function () {
+              setAway(adOnScreen());
+            }, 500);
+
+        // видео могло играть еще до нас, тогда события play не будет, и значок врал бы до первой паузы
+        bPlay.innerHTML = video.paused ? PICO.play : PICO.pause;
         var skipNextFlash = true; // не мигать при первом play() после открытия
         function syncP() {
           var isPaused = video.paused;
@@ -1174,12 +1767,11 @@
         }
         video.addEventListener("play", syncP);
         video.addEventListener("pause", onPause);
-        bPlay.addEventListener("click", function () {
-          video.paused ? video.play() : video.pause();
-        });
+        bPlay.addEventListener("click", togglePlay);
         // play/pause по клику на видео теперь через зоны (с поддержкой даблклика)
 
         var lastTimeSave = 0;
+        var clickedSkip = null; // оригинальная кнопка, по которой автопропуск уже нажал
         function onTimeUpdate() {
           if (!video.duration) return;
           // не перезаписываем бар пока юзер тянет
@@ -1191,47 +1783,43 @@
           var now = Date.now();
           if (now - lastTimeSave > 5000) {
             lastTimeSave = now;
-            saveTime(video.currentTime);
+            if (ownPlace) saveTime(video.currentTime);
           }
 
           // skip: режим 1 — по таймингам из URL (kodik)
-          if (skipRanges.length) {
-            var activeSkip = null;
-            for (var i = 0; i < skipRanges.length; i++) {
-              if (
-                video.currentTime >= skipRanges[i].start &&
-                video.currentTime < skipRanges[i].end
-              ) {
-                activeSkip = skipRanges[i];
-                break;
-              }
-            }
-            if (activeSkip) {
-              // автопропуск: сразу скипаем
-              if (autoSkipOn) {
-                video.currentTime = activeSkip.end;
-              } else {
-                skipBtn.textContent = activeSkip.label;
-                skipBtn.classList.add("visible");
-              }
-              origSkipRef = null;
+          if (ranges().length) {
+            var activeSkip = rangeNow();
+            origSkipRef = null;
+            // автопропуск: сразу скипаем, но один раз. вернулся в заставку сам, значит хочет ее
+            // видеть, а раньше его выкидывало обратно при каждой попытке
+            if (activeSkip && autoSkipOn && !activeSkip.done) {
+              activeSkip.done = true;
+              skipBtn.classList.remove("visible");
+              seekTo(activeSkip.end);
+            } else if (activeSkip) {
+              skipBtn.textContent = skipLabel(activeSkip.kind);
+              skipBtn.classList.add("visible");
             } else {
               skipBtn.classList.remove("visible");
             }
-          } else {
+          } else if (!stage) {
             // skip: режим 2 — зеркалим оригинальную кнопку (alloha и др.)
             var origBtn = findOrigSkipBtn();
             if (origBtn) {
               // автопропуск: кликаем оригинальную кнопку
-              if (autoSkipOn) {
+              // тоже один раз на кнопку: событие времени идет четыре раза в секунду, и столько же
+              // раз мы долбили бы по ней, пока плеер ее убирает
+              if (autoSkipOn && origBtn !== clickedSkip) {
+                clickedSkip = origBtn;
                 origBtn.click();
               } else {
                 origSkipRef = origBtn;
-                skipBtn.textContent = origBtn.textContent.trim() || "Пропустить";
+                skipBtn.textContent = origSkipText(origBtn);
                 skipBtn.classList.add("visible");
               }
             } else {
               origSkipRef = null;
+              clickedSkip = null;
               skipBtn.classList.remove("visible");
             }
           }
@@ -1297,7 +1885,7 @@
           document.removeEventListener("touchmove", onTouchDragMove, true);
           document.removeEventListener("touchend", onDragEnd, true);
           document.removeEventListener("touchcancel", onDragEnd, true);
-          window.removeEventListener("blur", stopDrag);
+          window.removeEventListener("blur", onDragEnd);
           if (drag)
             setTimeout(function () {
               drag = false;
@@ -1325,10 +1913,10 @@
         }
         function onDragEnd() {
           if (drag) {
-            video.currentTime = dragPct * (video.duration || 0);
+            if (video.duration) seekTo(dragPct * video.duration);
             if (wasPlayingBeforeDrag) {
               skipNextFlash = true;
-              video.play();
+              playIt();
             }
           }
           stopDrag();
@@ -1349,7 +1937,9 @@
           document.addEventListener("mousemove", onDragMove, true);
           document.addEventListener("mouseup", onDragEnd, true);
           document.addEventListener("mouseleave", onDragEnd, true);
-          window.addEventListener("blur", stopDrag);
+          // ушли из окна с зажатой кнопкой. раньше перетаскивание просто бросали, и серия оставалась
+          // на паузе, хотя ее никто не останавливал
+          window.addEventListener("blur", onDragEnd);
         });
         // touch
         prog.addEventListener("touchstart", function (e) {
@@ -1361,25 +1951,48 @@
           document.addEventListener("touchcancel", onDragEnd, true);
         });
 
-        vol.addEventListener("input", function () {
-          video.volume = +vol.value;
-          video.muted = false;
-          bVol.innerHTML = video.volume === 0 ? PICO.volM : PICO.vol;
-        });
-        bVol.addEventListener("click", function () {
+        // звук меняют ползунком, стрелками, клавишей и сам плеер сайта. рисуем по самому видео, а
+        // не по тому, что нажали: иначе значок врал бы
+        function syncVol() {
+          var silent = video.muted || video.volume === 0;
+          bVol.innerHTML = silent ? PICO.volM : PICO.vol;
+          vol.value = String(video.muted ? 0 : video.volume);
+        }
+        function setVolume(level) {
+          video.volume = Math.max(0, Math.min(1, level));
+          video.muted = false; // прибавил громкость, значит хочет слышать
+          syncVol();
+        }
+        function toggleMute() {
           video.muted = !video.muted;
-          bVol.innerHTML = video.muted ? PICO.volM : PICO.vol;
+          syncVol();
+        }
+        video.addEventListener("volumechange", syncVol);
+        syncVol();
+        vol.addEventListener("input", function () {
+          setVolume(+vol.value);
         });
+        bVol.addEventListener("click", toggleMute);
         bPip.addEventListener("click", function () {
-          document.pictureInPictureElement
-            ? document.exitPictureInPicture()
-            : video.requestPictureInPicture && video.requestPictureInPicture();
+          quiet(function () {
+            if (document.pictureInPictureElement) return document.exitPictureInPicture();
+            return video.requestPictureInPicture && video.requestPictureInPicture();
+          });
         });
 
         var isIOS =
           /iPad|iPhone|iPod/.test(navigator.userAgent) ||
           (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        // весь экран может держать само приложение (full: true или false в настройках): тогда
+        // следующая серия открывается там же, а не выкидывает человека обратно в окно
+        function hostFs() {
+          return typeof cfg.full === "boolean";
+        }
+        // внутри рамки разворачиваем весь ее документ, а не себя: реклама лежит под нами, и когда
+        // мы уходим с дороги, вместо нее был бы черный экран
+        var fsBox = isInIframe ? document.documentElement : ov;
         function isFs() {
+          if (hostFs()) return cfg.full;
           return !!(
             document.fullscreenElement || document.webkitFullscreenElement
           );
@@ -1387,32 +2000,42 @@
         function syncFs() {
           bFs.innerHTML = isFs() ? PICO.fsX : PICO.fs;
         }
+        function leaveFs() {
+          quiet(function () {
+            if (document.exitFullscreen) return document.exitFullscreen();
+            if (document.webkitExitFullscreen) return document.webkitExitFullscreen();
+          });
+        }
         function toggleFs() {
-          if (isFs()) {
-            if (document.exitFullscreen) document.exitFullscreen();
-            else if (document.webkitExitFullscreen)
-              document.webkitExitFullscreen();
+          if (hostFs()) {
+            tell("ym-player-fullscreen");
+          } else if (isFs()) {
+            leaveFs();
           } else if (isIOS && video.webkitEnterFullscreen) {
             video.webkitEnterFullscreen();
-          } else if (ov.requestFullscreen) {
-            ov.requestFullscreen();
-          } else if (ov.webkitRequestFullscreen) {
-            ov.webkitRequestFullscreen();
+          } else {
+            quiet(function () {
+              if (fsBox.requestFullscreen) return fsBox.requestFullscreen();
+              if (fsBox.webkitRequestFullscreen) return fsBox.webkitRequestFullscreen();
+            });
           }
         }
+        syncFs();
         bFs.addEventListener("click", toggleFs);
         document.addEventListener("fullscreenchange", syncFs);
         document.addEventListener("webkitfullscreenchange", syncFs);
         video.addEventListener("webkitbeginfullscreen", syncFs);
         video.addEventListener("webkitendfullscreen", syncFs);
 
-        function closeP() {
-          saveTime(video.currentTime);
-          if (isFs()) {
-            if (document.exitFullscreen) document.exitFullscreen();
-            else if (document.webkitExitFullscreen)
-              document.webkitExitFullscreen();
-          }
+        // silent: уходим сами (следующая серия), и «юзер закрыл» наверх говорить нельзя
+        function closeP(silent) {
+          if (ownPlace) saveTime(video.currentTime);
+          if (!hostFs() && isFs()) leaveFs();
+          onConfig = null;
+          clearInterval(adWatch);
+          clearTimeout(ht);
+          clearTimeout(clickTimer);
+          stopDrag();
           // снимаем все listener'ы с video
           video.removeEventListener("play", syncP);
           video.removeEventListener("pause", onPause);
@@ -1424,28 +2047,35 @@
           video.removeEventListener("seeked", onCanPlay);
           video.removeEventListener("canplay", onCanPlay);
           video.removeEventListener("ended", onVideoEnded);
+          video.removeEventListener("volumechange", syncVol);
           if (bufTimer) {
             clearTimeout(bufTimer);
             bufTimer = null;
           }
-          video.removeAttribute("style");
-          if (origStyle) video.setAttribute("style", origStyle);
-          // хост мог перерендерить DOM: если origNext уже не ребёнок origParent,
-          // insertBefore кинет NotFoundError и оборвёт closeP на середине
-          try {
-            if (origNext && origNext.parentNode === origParent)
-              origParent.insertBefore(video, origNext);
-            else origParent.appendChild(video);
-          } catch (ex) {}
+          if (!stage) {
+            video.removeAttribute("style");
+            if (origStyle) video.setAttribute("style", origStyle);
+            // хост мог перерендерить DOM: если origNext уже не ребёнок origParent,
+            // insertBefore кинет NotFoundError и оборвёт closeP на середине
+            try {
+              if (origNext && origNext.parentNode === origParent)
+                origParent.insertBefore(video, origNext);
+              else origParent.appendChild(video);
+            } catch (ex) {}
+          }
           video.playbackRate = 1; // сбрасываем скорость при возврате
-          if (wasPaused) video.pause();
+          // на странице человек сам открыл нас поверх стоящего видео, туда его и возвращаем. а в рамке мы
+          // открылись сами, едва видео загрузилось, и «стояло» там ничего не значит: крестик молча
+          // останавливал серию, которую человек смотрел
+          if (wasPaused && !isInIframe && !stage) video.pause();
+          if (!stage) lockScroll(false);
           ov.remove();
           document.removeEventListener("fullscreenchange", syncFs);
           document.removeEventListener("webkitfullscreenchange", syncFs);
           video.removeEventListener("webkitbeginfullscreen", syncFs);
           video.removeEventListener("webkitendfullscreen", syncFs);
-          document.removeEventListener("keydown", onKey, true);
-          document.removeEventListener("keyup", onKeyUp, true);
+          keysOn.removeEventListener("keydown", onKey, true);
+          keysOn.removeEventListener("keyup", onKeyUp, true);
           document.removeEventListener("click", onDocClickPopup);
           // чистим интервалы сбора качества
           qIntervals.forEach(function (iv) {
@@ -1453,21 +2083,26 @@
           });
           qIntervals.length = 0;
           // standalone на обычной странице: показываем FAB обратно
-          if (!managed && !isInIframe) {
+          if (!managed && !isInIframe && !stage) {
             var fab = document.getElementById("ym-p-fab");
             if (fab) fab.style.display = "flex";
           }
           // и возвращаем FAB top-странице, если оверлей жил в iframe
-          if (isInIframe) {
-            try {
-              window.top.postMessage("ym-player-closed", "*");
-            } catch (ex) {}
-          }
+          if (!silent) tell("ym-player-closed");
         }
-        cl.addEventListener("click", closeP);
+        cl.addEventListener("click", function (e) {
+          // палец попал в спрятанный крестик: первый тап только показывает кнопки
+          if (revealed && e.isTrusted) {
+            revealed = false;
+            return;
+          }
+          closeP();
+        });
 
         function onKey(e) {
-          if (!document.getElementById("ym-player")) return;
+          if (!document.getElementById("ym-player") || away) return;
+          // ctrl+f, ctrl+s, alt+стрелка и прочее принадлежат браузеру. раньше мы жрали их молча
+          if (e.ctrlKey || e.metaKey || e.altKey) return;
           if (e.repeat) {
             // при зажатии разрешаем только перемотку и громкость
             if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" &&
@@ -1483,23 +2118,21 @@
           switch (e.code) {
             case "Space":
             case "KeyK":
-              video.paused ? video.play() : video.pause();
+              togglePlay();
               break;
             case "ArrowLeft":
-              video.currentTime -= 5;
+              seekTo(video.currentTime - 5);
               flashIcon(icoL);
               break;
             case "ArrowRight":
-              video.currentTime += 5;
+              seekTo(video.currentTime + 5);
               flashIcon(icoR);
               break;
             case "ArrowUp":
-              video.volume = Math.min(1, video.volume + 0.05);
-              vol.value = video.volume;
+              setVolume(video.volume + 0.05);
               break;
             case "ArrowDown":
-              video.volume = Math.max(0, video.volume - 0.05);
-              vol.value = video.volume;
+              setVolume(video.volume - 0.05);
               break;
             case "KeyF":
               toggleFs();
@@ -1508,20 +2141,15 @@
               bPip.click();
               break;
             case "KeyM":
-              video.muted = !video.muted;
-              bVol.innerHTML = video.muted ? PICO.volM : PICO.vol;
+              toggleMute();
               break;
             case "KeyS":
               if (skipBtn.classList.contains("visible")) skipBtn.click();
               break;
             case "KeyN":
               // с шифтом — следующая серия, без — +90с
-              if (e.shiftKey) bNext.click();
-              else
-                video.currentTime = Math.min(
-                  video.duration,
-                  video.currentTime + 90,
-                );
+              if (!e.shiftKey) seekTo(video.currentTime + 90);
+              else if (cfg.next !== false) bNext.click();
               break;
             case "KeyA":
               toggleAutoSkip();
@@ -1538,10 +2166,14 @@
             e.stopImmediatePropagation();
           }
         }
-        document.addEventListener("keydown", onKey, true);
+        // поверх чужой рамки клавиши слушаем только на себе: страница вокруг не наша, в ней поля и
+        // списки, и пробел с буквами у них отбирать нельзя
+        var keysOn = stage ? ov : document;
+        keysOn.addEventListener("keydown", onKey, true);
         // блокируем keyup для тех же клавиш — оригинальный плеер может слушать keyup
         function onKeyUp(e) {
-          if (!document.getElementById("ym-player")) return;
+          if (!document.getElementById("ym-player") || away) return;
+          if (e.ctrlKey || e.metaKey || e.altKey) return;
           switch (e.code) {
             case "Space": case "KeyK": case "ArrowLeft": case "ArrowRight":
             case "ArrowUp": case "ArrowDown": case "KeyF": case "KeyP":
@@ -1551,43 +2183,53 @@
               e.stopImmediatePropagation();
           }
         }
-        document.addEventListener("keyup", onKeyUp, true);
+        keysOn.addEventListener("keyup", onKeyUp, true);
+
+        onConfig = function () {
+          var fresh = readSkips(cfg.skips);
+          // те же отрезки пришли еще раз (приложение прислало полный экран, например): пометку «уже
+          // пропустили» не теряем
+          if (JSON.stringify(fresh) !== JSON.stringify(readSkips(hostSkips))) hostSkips = fresh;
+          syncNext();
+          syncFs();
+        };
+        return { close: closeP, away: setAway };
       }
 
       // standalone: если за 2.5с никто не пингнул — мы сами по себе
       // в iframe — заменяем плеер автоматом, нахуй оригинал
       // на обычной странице — показываем FAB, пусть юзер сам тыкает
 
+      // --- библиотека: тот же плеер поверх того, что только притворяется видео ---
+      // нужна там, куда скрипт не пускают: на телефоне внутрь чужой рамки ничего не вставить, но
+      // плеер в ней слушает команды. media это двойник видео, options:
+      //   stage         элемент с position, поверх которого ложимся
+      //   lang, skips, next, full, speed  то же, что в ym-player-config
+      //   onClose, onNext, onFullscreen  обработчики
+      // в ответ { close, away, update }: away(true) прячет нас, пока под нами реклама
+      function mount(media, options) {
+        cfg = {};
+        applyConfig({
+          lang: options.lang,
+          skips: options.skips,
+          next: options.next,
+          full: options.full,
+          speed: options.speed,
+        });
+        var view = openP(media, options);
+        if (view) view.update = applyConfig;
+        return view;
+      }
+      if (LIBRARY) {
+        HOST.mount = mount;
+        return;
+      }
+
       setTimeout(function () {
         if (managed) return;
         if (isInIframe) {
           // iframe = встроенный плеер. ждём видео и заменяем молча
-          function tryOpen() {
-            if (document.getElementById("ym-player")) return true;
-            var v = document.querySelector("video:not(.rmp-ad-vast-video-player)");
-            if (v && (v.currentSrc || v.src) && v.readyState >= 2) {
-              openP(v);
-              return true;
-            }
-            return false;
-          }
-          if (tryOpen()) return;
-          var obs = new MutationObserver(function () {
-            if (tryOpen()) obs.disconnect();
-          });
-          obs.observe(document.body, {
-            childList: true, subtree: true,
-            attributes: true, attributeFilter: ["src"],
-          });
-          // canplay — ловим момент когда видео готово (mutation не всегда палит)
-          document.addEventListener("canplay", function onReady(e) {
-            if (e.target.tagName === "VIDEO" && tryOpen()) {
-              document.removeEventListener("canplay", onReady, true);
-              obs.disconnect();
-            }
-          }, true);
-          // не висим вечно — 60с и хватит
-          setTimeout(function () { obs.disconnect(); }, 60000);
+          activatePlayer(true);
         } else {
           // обычная страница — FAB-кнопка, но только если есть iframe с известным плеером
           var playerPatterns = [
